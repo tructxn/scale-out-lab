@@ -139,6 +139,13 @@ For each scenario: **≥ 5 runs**, reporting the median and the range (min–max
 | **S7** | CPU limit vs. no limit | Same as S1, with the CPU limit removed or raised | H5 | Throttling gone; measure how much p99 changes |
 | **S8** | Best combination | The winning fixes from S2–S7 combined | All | vs. S1: system p99, errors, recovery time |
 
+### Future scenarios (after S1–S8, which use raw Kubernetes with no mesh)
+
+| ID | Scenario | Prediction |
+|---|---|---|
+| **S-grpc** | caller → callee over gRPC (HTTP/2, one long-lived connection per channel). Compare: (a) ClusterIP + default `pick_first`; (b) (a) + server `maxConnectionAge`; (c) headless Service + `round_robin` (+ `maxConnectionAge`, since the DNS resolver does not poll) | (a) each caller is pinned to one pod and new pods get ~nothing; (b) new pods get traffic within one connection age; (c) close to even |
+| **S3-istio** | Istio sidecar (minimal profile), S0 + S1 again. Check the port is detected as HTTP/gRPC, not TCP (`istioctl proxy-config cluster`) | Skew mostly gone (per-request L7 balancing, endpoints pushed via EDS); H3 (HPA lag) and H5 (throttling) remain; possible cold-JIT flood on new pods without slow start (`warmupDurationSecs`). ⚠️ Ambient mode without a waypoint is L4 only, so the skew would return. ⚠️ The runner may be tight on CPU with istiod plus sidecars. |
+
 ---
 
 ## 5. Repo layout
