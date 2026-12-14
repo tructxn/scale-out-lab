@@ -4,13 +4,13 @@ name: Scenario
 on:
   push:
     branches: [main]
-    paths: [apps/**, k8s/**, load/**, scripts/**, .github/workflows/scenario.yml]
+    paths: [apps/**, k8s/**, load/**, scripts/**, analysis/**, .github/workflows/scenario.yml]
   workflow_dispatch:
     inputs:
-      scenario: { description: Scenario id, default: s0 }
+      scenario: { description: "Scenario id (s0, s1)", default: s0 }
       runs: { description: Runs, default: "5" }
-      rate: { description: Requests per second, default: "600" }
-      duration: { description: Load duration per run, default: 60s }
+      rate: { description: "s0: requests per second", default: "600" }
+      duration: { description: "s0: load duration per run", default: 60s }
 
 jobs:
   run:
@@ -25,17 +25,18 @@ jobs:
       - name: Build jar
         run: mvn -q -B -f apps/pom.xml package
 
+      - name: Analysis tests
+        run: cd analysis && python3 -m unittest -q
+
       - uses: helm/kind-action@v1
         with: { cluster_name: lab }
 
-      - name: Build image and deploy
+      - name: Load images
         run: |
           docker build -q -t scale-out-lab:dev apps
           kind load docker-image scale-out-lab:dev --name lab
           # Pre-load the load generator so image pull time never lands inside a measurement.
           docker pull -q grafana/k6:0.52.0 && kind load docker-image grafana/k6:0.52.0 --name lab
-          kubectl apply -f k8s/base
-          for d in prometheus callee caller; do kubectl rollout status deploy/$d --timeout=180s; done
 
       - name: Run scenario
         env:

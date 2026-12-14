@@ -1,0 +1,4 @@
+# S1: start with 2 smaller callee pods and let a CPU-based HPA scale them (max 6 fits the 4-vCPU runner).
+resources: [../../base, hpa.yaml]
+patches:
+  - path: callee.yaml

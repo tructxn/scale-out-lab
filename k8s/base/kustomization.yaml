@@ -1,0 +1,1 @@
+resources: [callee.yaml, caller.yaml, prometheus.yaml]
