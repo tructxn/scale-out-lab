@@ -26,6 +26,10 @@ final class Callee extends AbstractVerticle {
   private final PrometheusMeterRegistry registry;
   private final int port;
   private final long workNanos = Long.parseLong(Main.env("WORK_US", "1000")) * 1_000;
+  // > 0: answer with "Connection: close" once a connection is older than this, so clients
+  // reconnect and kube-proxy picks a pod again (server-side max connection age).
+  private final long maxConnAgeNanos = Long.parseLong(Main.env("MAX_CONN_AGE_MS", "0")) * 1_000_000;
+  private final Map<HttpConnection, Long> openedAt = new HashMap<>();
   // Per event loop, so no locking: a connection always stays on the loop that accepted it.
   private final Map<HttpConnection, AtomicLong> requestsPerConnection = new HashMap<>();
 
@@ -48,6 +52,7 @@ final class Callee extends AbstractVerticle {
           OPEN_CONNECTIONS.incrementAndGet();
           AtomicLong count = new AtomicLong();
           requestsPerConnection.put(conn, count);
+          openedAt.put(conn, System.nanoTime());
           // remote = caller pod IP:ephemeral port, i.e. one series per TCP connection.
           Gauge gauge = Gauge.builder("callee_connection_requests", count, AtomicLong::get)
               .tag("remote", String.valueOf(conn.remoteAddress()))
@@ -55,6 +60,7 @@ final class Callee extends AbstractVerticle {
           conn.closeHandler(v -> {
             OPEN_CONNECTIONS.decrementAndGet();
             requestsPerConnection.remove(conn);
+            openedAt.remove(conn);
             registry.remove(gauge);
           });
         })
@@ -67,6 +73,10 @@ final class Callee extends AbstractVerticle {
                 count.incrementAndGet();
               }
               burn(workNanos);
+              Long opened = openedAt.get(req.connection());
+              if (maxConnAgeNanos > 0 && opened != null && System.nanoTime() - opened > maxConnAgeNanos) {
+                req.response().putHeader("Connection", "close");
+              }
               req.response().end("ok");
               timer.record(System.nanoTime() - t0, TimeUnit.NANOSECONDS);
             }

@@ -1,0 +1,11 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: callee
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          env:
+            - { name: MAX_CONN_AGE_MS, value: "10000" }

@@ -1,0 +1,11 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: caller
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          env:
+            - { name: POOL_SIZE, value: "200" }

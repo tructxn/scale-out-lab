@@ -1,0 +1,4 @@
+# S2 control: S1 with a 10x bigger caller pool. Does "just raise the pool size" fix it?
+resources: [../s1]
+patches:
+  - path: caller.yaml

@@ -44,6 +44,7 @@ class S1SummaryTest(unittest.TestCase):
         self.assertIn("share of traffic, last 60 s of spike | 2% |", out)  # 10 / 600
         self.assertIn("| fair share for new pods (new / serving pods) | 33% |", out)
         self.assertIn("| caller p99 during spike, max | 250 ms |", out)
+        self.assertIn("| caller p99, last 60 s of spike, mean | 250 ms |", out)
         self.assertIn("| old-a | no | 500 | 50% |", out)
 
 

@@ -2,7 +2,8 @@
 # Run one scenario RUNS times against the current kube context; write results/<date>-<scenario>/.
 # Each run restarts callee and caller so connection pools start fresh.
 #   s0: steady load, fixed replicas         (RATE, DURATION)
-#   s1: base -> 3x spike -> base, CPU HPA    (BASE_RATE, SPIKE_RATE, BASE_SECONDS, SPIKE_SECONDS, TAIL_SECONDS)
+#   s1 and later: base -> 3x spike -> base, CPU HPA, one k8s/overlays/<scenario> each
+#                (BASE_RATE, SPIKE_RATE, BASE_SECONDS, SPIKE_SECONDS, TAIL_SECONDS)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib.sh
@@ -14,7 +15,7 @@ mkdir -p "$OUT"
 
 MANIFESTS=k8s/base
 [ -d "k8s/overlays/$SCENARIO" ] && MANIFESTS=k8s/overlays/$SCENARIO
-[ "$SCENARIO" = s1 ] && ensure_metrics_server
+[ "$SCENARIO" != s0 ] && ensure_metrics_server
 kubectl apply -k "$MANIFESTS" >/dev/null
 kubectl rollout status deploy/prometheus --timeout=300s >/dev/null
 kubectl create configmap k6-script --from-file=load/ --dry-run=client -o yaml | kubectl apply -f - >/dev/null
@@ -79,11 +80,11 @@ finish_s0() {
   rm -f "$OUT/table.md" "$OUT/detail.md"
 }
 
-run_s1() {
+run_spike() {
   local i=$1 dir="$OUT/run-$i"
   local base=${BASE_RATE:-200} spike=${SPIKE_RATE:-600} base_s=${BASE_SECONDS:-60} spike_s=${SPIKE_SECONDS:-180} tail_s=${TAIL_SECONDS:-30}
   mkdir -p "$dir"
-  echo "== s1 run $i/$RUNS (base=$base spike=$spike ${base_s}s/${spike_s}s/${tail_s}s)"
+  echo "== $SCENARIO run $i/$RUNS (base=$base spike=$spike ${base_s}s/${spike_s}s/${tail_s}s)"
 
   # Reset to the starting shape: HPA gone, 2 callee pods, fresh pools, then the HPA back.
   kubectl delete hpa callee --ignore-not-found >/dev/null
@@ -124,10 +125,9 @@ run_s1() {
   python3 analysis/s1_summary.py "$dir" | tee "$dir/summary.md"
 }
 
-for i in $(seq 1 "$RUNS"); do "run_$SCENARIO" "$i"; done
-case $SCENARIO in
-  s0) finish_s0 ;;
-  s1) cat "$OUT"/run-*/summary.md > "$OUT/summary.md" ;;
-esac
+for i in $(seq 1 "$RUNS"); do
+  if [ "$SCENARIO" = s0 ]; then run_s0 "$i"; else run_spike "$i"; fi
+done
+if [ "$SCENARIO" = s0 ]; then finish_s0; else cat "$OUT"/run-*/summary.md > "$OUT/summary.md"; fi
 cat "$OUT/summary.md"
 echo "Results: $OUT"

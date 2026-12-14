@@ -73,9 +73,13 @@ def summarize(run_dir):
 
     p99 = series(f"{run_dir}/caller-p99.json").get("all", [])
     spike_p99 = [v for t, v in p99 if spike_start <= t <= spike_end]
+    end_p99 = [v for t, v in p99 if win_start <= t <= spike_end]
 
     def secs(t):
         return f"{t - spike_start:.0f} s" if t is not None else "n/a"
+
+    def ms(x):
+        return f"{x * 1000:.0f} ms" if x is not None else "n/a"
 
     def pct(x):
         return f"{x * 100:.0f}%" if x is not None else "n/a"
@@ -90,7 +94,8 @@ def summarize(run_dir):
         f"| max desired replicas | {max_desired if max_desired is not None else 'n/a'} |",
         f"| new pods' share of traffic, last {WINDOW_S} s of spike | {pct(new_rps / total if total else None)} |",
         f"| fair share for new pods (new / serving pods) | {pct(fair_new)} |",
-        f"| caller p99 during spike, max | {max(spike_p99) * 1000:.0f} ms |" if spike_p99 else "| caller p99 during spike, max | n/a |",
+        f"| caller p99 during spike, max | {ms(max(spike_p99) if spike_p99 else None)} |",
+        f"| caller p99, last {WINDOW_S} s of spike, mean | {ms(mean(end_p99) if end_p99 else None)} |",
         "",
         f"| callee pod | new? | req/s, last {WINDOW_S} s of spike | throttled periods |",
         "|---|---|---:|---:|",

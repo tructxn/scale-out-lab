@@ -1,0 +1,4 @@
+# S2: S1 with a server-side max connection age of 10 s, so the caller keeps reconnecting.
+resources: [../s1]
+patches:
+  - path: callee.yaml

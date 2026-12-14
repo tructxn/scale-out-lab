@@ -5,7 +5,7 @@
 Context: a common production symptom. *High traffic → CPU rises → HPA scales out, but traffic has already piled up on the old pods, so the new pods don't help.*
 Theory: queueing (Erlang C). As utilization approaches 100%, waiting time grows non-linearly.
 
-**Status:** M2 done. S1 reproduces the problem (see below). M1 done: callee/caller apps, Prometheus, k6 and the S0 runner work locally (kind) and in CI.
+**Status:** M3 in progress: S2 done, and a server-side max connection age fixes the problem (see below). M2 done: S1 reproduces the problem. M1 done: callee/caller apps, Prometheus, k6 and the S0 runner work locally (kind) and in CI.
 
 **First finding (S0, no scaling, 3 callee pods, 600 req/s):** requests are already heavily skewed across pods, while open connections are spread evenly.
 
@@ -49,6 +49,19 @@ Mechanism (local run): during the spike the new pods hold **1 open connection ea
 
 This is H1 and H2 together, and it is entirely client-side: scaling the callee cannot help while the caller's pool is full and its wait queue is unbounded. Next: S2 (bounded connection lifetime) and S4 (bounded wait queue / admission control).
 
+**S2 finding (same spike as S1, local kind, 1 run each):** raising the pool size does not help. A server-side max connection age does.
+
+| scenario | change vs. S1 | max replicas | new pods' share, last 60 s of spike (fair) | caller p99, last 60 s of spike | old pods throttled |
+|---|---|---:|---:|---:|---:|
+| **S1** | none | 4 | **0%** (50%) | 2,222 ms | 97–100% |
+| **S2-pool** | caller `POOL_SIZE` 20 → 200 | 4 | **0%** (50%) | 2,194 ms | 97–100% |
+| **S2-age** | callee sends `Connection: close` once a connection is > 10 s old | 6 | **68%** (67%) | **44 ms** | 30–35% |
+
+- **S2-pool:** 10 s into the spike the pool had already opened all 200 connections (99 + 103 incl. scrapes), all to the 2 old pods, about 20 s before the first new pod was Ready. A bigger pool just fills up faster.
+- **S2-age:** connections are recycled every ~10 s, so kube-proxy keeps re-picking pods. The new pods get their fair share, the HPA can scale to 6, and p99 drops from ~2.2 s to ~44 ms once the new pods are up. Max p99 over the whole spike stays ~2.5 s, because the first ~30 s (before any new pod is Ready) still queue. That part is H3, scale-up latency.
+- Vert.x 4.5's client has no max-connection-lifetime option (only `keepAliveTimeout`, which never fires on busy connections), so the fix lives on the server. That also means it works without changing any client.
+- ⚠️ Single run per scenario so far; re-run with `runs=5` before treating the numbers as final.
+
 ## How to run
 
 ```bash
@@ -59,6 +72,7 @@ docker build -t scale-out-lab:dev apps && kind load docker-image scale-out-lab:d
 kubectl apply -f k8s/base
 RUNS=1 DURATION=30s scripts/run-scenario.sh      # writes results/<date>-s0/summary.md
 SCENARIO=s1 RUNS=1 scripts/run-scenario.sh       # spike + HPA, ~6 min; installs metrics-server
+SCENARIO=s2-age RUNS=1 scripts/run-scenario.sh   # any k8s/overlays/<name> works the same way
 ```
 
 CI ([scenario.yml](.github/workflows/scenario.yml)): every push runs a smoke test (1 run × 30 s, ~3–4 min). For real measurements, run the workflow manually (default 5 runs × 60 s).
