@@ -86,6 +86,28 @@ YAML
   k6p99=$(grep -m1 'http_req_duration' "$OUT/run-$i-k6.txt" | grep -o 'p(99)=[^ ]*' | cut -d= -f2 || echo n/a)
 
   echo "| $i | $counts | $skew | $conns | $p99s | ${k6p99:-n/a} |" | tee -a "$OUT/summary.md"
+
+  # Per-pod detail: how concentrated traffic is on individual connections, and CPU throttling.
+  prom "callee_connection_requests" "$at" > "$OUT/run-$i-per-connection.json"
+  prom "sum by (pod) (increase(callee_cpu_throttled_periods_total[${window}s])) / sum by (pod) (increase(callee_cpu_periods_total[${window}s]))" "$at" > "$OUT/run-$i-throttled-ratio.json"
+  jq -r --argjson pods "$pods" --slurpfile thr "$OUT/run-$i-throttled-ratio.json" --arg run "$i" '
+    ($thr[0].data.result | map({key: .metric.pod, value: (.value[1] | tonumber)}) | from_entries) as $t
+    | [.data.result[] | select(.metric.pod as $p | $pods | index($p)) | {pod: .metric.pod, n: (.value[1] | tonumber)}]
+    | group_by(.pod)[]
+    | (map(.n) | sort | reverse) as $c
+    | ($c | add) as $sum
+    | "| \($run) | \(.[0].pod) | \($sum) | \($c | map(select(. > 0)) | length) of \($c | length) | "
+      + (if $sum > 0 then ($c[0] / $sum * 100 | round | tostring) + "%" else "n/a" end)
+      + " | " + (($t[.[0].pod] // null) | if . == null then "n/a" else (. * 100 | round | tostring) + "%" end) + " |"
+  ' "$OUT/run-$i-per-connection.json" >> "$OUT/detail.md"
 done
 
+{
+  echo
+  echo "| run | callee pod | /work requests | connections used | busiest connection share | throttled periods |"
+  echo "|---|---|---:|---|---:|---:|"
+  cat "$OUT/detail.md"
+} >> "$OUT/summary.md"
+rm -f "$OUT/detail.md"
+cat "$OUT/summary.md"
 echo "Results: $OUT"

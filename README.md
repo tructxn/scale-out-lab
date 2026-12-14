@@ -15,7 +15,24 @@ Theory: queueing (Erlang C). As utilization approaches 100%, waiting time grows 
 | local kind, run 2 | 3,192 / 1,137 / 13,860 | 210% | 8 / 10 / 5 |
 | GitHub runner | 541 / 11,975 / 6,382 | 182% | 9 / 7 / 7 |
 
-The pod with the *fewest* connections can take the most requests, so connection count alone does not explain the skew. Working hypothesis (**unverified**): at low concurrency the caller's pool keeps reusing a few "hot" connections. Next step: count requests per connection.
+The pod with the *fewest* connections can take the most requests, so connection count alone does not explain the skew.
+
+**Cause (verified):** the Vert.x HTTP client pool does not spread requests across its connections.
+
+- Source: Vert.x 4.5.10 uses a `LIFO_SELECTOR` ([4.x](https://github.com/eclipse-vertx/vert.x/blob/4.x/src/main/java/io/vertx/core/http/impl/SharedClientHttpStreamEndpoint.java)). Because `last` is never updated, it picks the *last available connection that has already received a response*. Vert.x 5 makes this explicit as `DEFAULT_SELECTOR`: "Select the last available connection that has already been used, otherwise the first available connection" ([master](https://github.com/eclipse-vertx/vert.x/blob/master/vertx-core/src/main/java/io/vertx/core/http/impl/SharedHttpClientConnectionGroup.java)). This is intended behaviour, not a bug.
+- Measured (local kind, 2 runs × 30 s): on every callee pod, **one connection carries 71–95% of that pod's requests**. The pod that owns the caller's "favourite" connection is CPU-throttled in **32–71% of CFS periods**, versus 2–4% on the others.
+- The client-side p99 (47–71 ms) is far above the handler p99 (2–10 ms), so most of the latency is queueing or throttling *before* the handler runs.
+
+| run | callee pod | /work requests | connections used | busiest connection share | throttled periods |
+|---|---|---:|---|---:|---:|
+| 1 | …4jjtl | 12,522 | 5 of 6 | 87% | **32%** |
+| 1 | …z2lpm | 5,194 | 10 of 11 | 87% | 4% |
+| 1 | …z9dh6 | 238 | 5 of 6 | 71% | 3% |
+| 2 | …ccpkj | 3,554 | 9 of 10 | 95% | 2% |
+| 2 | …ctxhl | 1,332 | 9 of 10 | 72% | 2% |
+| 2 | …k98bj | 12,879 | 2 of 3 | 73% | **71%** |
+
+Implication for scale-out: a new pod only gets traffic if the caller's selector happens to prefer one of the new connections, so adding pods may barely help (to be measured in S1).
 
 ## How to run
 
