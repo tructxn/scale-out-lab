@@ -5,7 +5,7 @@
 Context: a common production symptom. *High traffic → CPU rises → HPA scales out, but traffic has already piled up on the old pods, so the new pods don't help.*
 Theory: queueing (Erlang C). As utilization approaches 100%, waiting time grows non-linearly.
 
-**Status:** M1 done. callee/caller apps, Prometheus, k6 and the S0 runner work locally (kind) and in CI.
+**Status:** M2 done. S1 reproduces the problem (see below). M1 done: callee/caller apps, Prometheus, k6 and the S0 runner work locally (kind) and in CI.
 
 **First finding (S0, no scaling, 3 callee pods, 600 req/s):** requests are already heavily skewed across pods, while open connections are spread evenly.
 
@@ -34,6 +34,21 @@ The pod with the *fewest* connections can take the most requests, so connection 
 
 Implication for scale-out: a new pod only gets traffic if the caller's selector happens to prefer one of the new connections, so adding pods may barely help (to be measured in S1).
 
+**S1 finding (spike 200 → 600 req/s, CPU HPA, 2 → max 6 callee pods of 250m):** the HPA works, and the new pods get **nothing**.
+
+| metric | local kind | GitHub runner |
+|---|---:|---:|
+| spike start → HPA scales up | 29 s | 30 s |
+| spike start → first new pod Ready | 32 s | 33 s |
+| max desired replicas | 4 | 4 |
+| **new pods' share of traffic**, last 60 s of spike (fair share 50%) | **0%** | **0%** |
+| old pods: CPU-throttled periods | 99–100% | 100% |
+| caller p99 during spike, max | 2,492 ms | 2,825 ms |
+
+Mechanism (local run): during the spike the new pods hold **1 open connection each, which is the Prometheus scrape**. The old pods hold 10 + 12 = 22, which is the caller's whole `POOL_SIZE=20` plus 2 scrapes. The pool filled up with connections to the old pods before the spike. Once all 20 were busy, new requests **waited in the pool's queue** instead of opening new connections, so the client never asked kube-proxy for a pod again. Throughput stayed capped at the old pods' capacity (~490 req/s for 600 offered): k6 dropped 19.6k iterations, and p50 rose to 2 s.
+
+This is H1 and H2 together, and it is entirely client-side: scaling the callee cannot help while the caller's pool is full and its wait queue is unbounded. Next: S2 (bounded connection lifetime) and S4 (bounded wait queue / admission control).
+
 ## How to run
 
 ```bash
@@ -43,6 +58,7 @@ kind create cluster --name lab
 docker build -t scale-out-lab:dev apps && kind load docker-image scale-out-lab:dev --name lab
 kubectl apply -f k8s/base
 RUNS=1 DURATION=30s scripts/run-scenario.sh      # writes results/<date>-s0/summary.md
+SCENARIO=s1 RUNS=1 scripts/run-scenario.sh       # spike + HPA, ~6 min; installs metrics-server
 ```
 
 CI ([scenario.yml](.github/workflows/scenario.yml)): every push runs a smoke test (1 run × 30 s, ~3–4 min). For real measurements, run the workflow manually (default 5 runs × 60 s).
@@ -174,7 +190,7 @@ scale-out-lab/
 |---|---|---|---|
 | **M0** ✅ | Lab environment: a cluster, eBPF, and a runner check | Runner verified: 4 vCPU / 16 GB, BTF, bpftrace, kind | 1–2 sessions |
 | **M1** ✅ | callee + caller + Prometheus + k6 + S0 | Measurement setup works. S0 is **not** even (~200% skew), see Status | 1–2 sessions |
-| **M2** | S1 reproduces the problem | Charts of RPS per pod and p99 per pod around the scale-out | 1–2 sessions |
+| **M2** ✅ | S1 reproduces the problem | Charts of RPS per pod and p99 per pod around the scale-out | 1–2 sessions |
 | **M3** | S2–S4 (connections + queueing) | Comparison table vs. S1 | 2–3 sessions |
 | **M4** | S5–S7 (scale signal, JIT, throttling) | Comparison table | 2–3 sessions |
 | **M5** | S8 + write-up | Article, charts, and the study's limitations | 1–2 sessions |
